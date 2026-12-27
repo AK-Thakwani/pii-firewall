@@ -9,7 +9,7 @@ export type DetectorBackend =
   | "transformers"
   | "hybrid";
 
-export type PipelineLanguage = "auto" | "es" | "en" | "fr" | "de" | "it" | "pt";
+export type PipelineLanguage = "auto" | "es" | "en" | "fr" | "de" | "it" | "pt" | "nl";
 
 export type PipelineBaseFields = {
   text: string;

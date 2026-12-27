@@ -4,9 +4,8 @@ WORKDIR /app
 
 COPY . .
 
-# Install web + presidio (brings spaCy) + langdetect. The pipeline primes a
-# spaCy linguistic filter for every request regardless of detector_backend, so
-# presidio + the en_core_web_sm model are required even for the regex default.
+# The regex default needs only the web extra. Presidio, langdetect and the English
+# model are included so the playground can also detect names and languages.
 RUN pip install --no-cache-dir -e ".[web,presidio,langdetect]" \
     && python -m spacy download en_core_web_sm
 
