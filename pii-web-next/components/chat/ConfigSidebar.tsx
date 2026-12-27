@@ -57,6 +57,7 @@ export function ConfigSidebar({ form, onChange, continuity, loading, setDraft }:
               { value: "de", label: "Deutsch" },
               { value: "it", label: "Italiano" },
               { value: "pt", label: "Português" },
+              { value: "nl", label: "Nederlands" },
             ]}
           />
         </div>

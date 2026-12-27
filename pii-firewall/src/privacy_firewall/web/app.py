@@ -85,6 +85,12 @@ class RuntimeFactory:
         self._runtimes[key] = fw
         return fw
 
+    def forget(self, *, tenant_id: str, case_id: str, thread_id: str) -> int:
+        """Erase a conversation from the vault and resolver every runtime shares."""
+        removed = self.vault.forget_case(tenant_id, case_id, thread_id)
+        self._shared_resolver.forget(tenant_id=tenant_id, case_id=case_id, thread_id=thread_id)
+        return removed
+
 
 def create_app(firewall: PrivacyFirewall | None = None) -> FastAPI:
     """Create FastAPI app with Privacy Firewall API endpoints.
@@ -161,7 +167,7 @@ def create_app(firewall: PrivacyFirewall | None = None) -> FastAPI:
         return {
             "profile": ["generic", "healthcare", "finance", "legal"],
             "detector_backend": ["regex", "presidio", "opf", "gliner", "nemotron", "transformers", "hybrid"],
-            "language": ["auto", "en", "es", "fr", "de", "it", "pt"],
+            "language": ["auto", "en", "es", "fr", "de", "it", "pt", "nl"],
             "token_scope": ["profile-default", "thread", "case", "tenant"],
             "profile_descriptions": {
                 "generic": "General-purpose PII protection with safe defaults",
@@ -185,9 +191,8 @@ def create_app(firewall: PrivacyFirewall | None = None) -> FastAPI:
         """Run the privacy firewall pipeline on input text."""
         validate_api_key(x_api_key)
         _logger.info(
-            "[/api/run] profile=%s backend=%s lang=%s text=%r",
-            req.profile, req.detector_backend, req.language or "auto",
-            req.text[:120] + ("..." if len(req.text) > 120 else ""),
+            "[/api/run] profile=%s backend=%s lang=%s chars=%d",
+            req.profile, req.detector_backend, req.language or "auto", len(req.text),
         )
         try:
             fw = static_fw or runtime_factory.get(req)
@@ -246,12 +251,15 @@ def create_app(firewall: PrivacyFirewall | None = None) -> FastAPI:
         """GDPR right to be forgotten - delete all mappings for a case."""
         validate_api_key(x_api_key)
         try:
-            vault = static_fw.vault if static_fw else runtime_factory.vault
-            removed = vault.forget_case(
-                tenant_id=req.tenant_id,
-                case_id=req.case_id,
-                thread_id=req.thread_id,
-            )
+            scope = {
+                "tenant_id": req.tenant_id,
+                "case_id": req.case_id,
+                "thread_id": req.thread_id,
+            }
+            if static_fw:
+                removed = static_fw.forget(**scope)
+            else:
+                removed = runtime_factory.forget(**scope)
             return {"removed": removed}
         except HTTPException:
             raise

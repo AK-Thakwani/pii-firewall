@@ -24,11 +24,12 @@ Most PII tools were built for data pipelines, not for LLM calls. PII Firewall is
 ### Installation
 
 ```bash
-# From PyPI (basic, pattern-based)
+# From PyPI (basic: emails, phones, IDs, cards... but NOT people's names)
 pip install pii-firewall
 
-# Recommended: With Presidio and language detection
+# Recommended: detects names too, with automatic language detection
 pip install "pii-firewall[presidio,langdetect]"
+python -m spacy download en_core_web_sm   # plus one model per language you expect
 
 # Full features (includes transformers, OPF, GLiNER)
 pip install "pii-firewall[all]"
@@ -46,12 +47,12 @@ pip install "pii-firewall[gliner]"    # GLiNER PII models
 ```python
 from privacy_firewall import create_firewall
 
-# Create healthcare firewall (auto-detects language)
-firewall = create_firewall("healthcare")
+# Presidio finds names; the default backend ("regex") only finds formatted values.
+firewall = create_firewall("healthcare", detector_backend="presidio")
 
 # Process text
 result = firewall.process(
-    text="Ana García, 43 años, hipertensión. Prescripción: enalapril 10mg.",
+    text="John Doe, 43 years old, hypertension. Prescribed enalapril 10mg.",
     context={
         "tenant_id": "hospital-001",
         "case_id": "patient-123",
@@ -61,8 +62,8 @@ result = firewall.process(
 )
 
 print(result.sanitized_text)
-# Output: "[PERSON_001], 40-49, hipertensión. enalapril 10mg."
-# Notice: Medical terms (hipertensión, enalapril) are KEPT!
+# Output: "[PERSON_001], 40-49, hypertension. Prescribed enalapril 10mg."
+# Notice: Medical terms (hypertension, enalapril) are KEPT!
 # Age is generalized to a decade range (not a token); PERSON gets a reversible token.
 ```
 
@@ -126,7 +127,10 @@ result_fr = firewall.process(
 )
 ```
 
-**Supported locales**: ES, US, FR, DE, IT, PT, + global patterns
+**Supported locales**: ES, US, FR, DE, IT, PT, NL, + global patterns
+
+The language is detected with `langdetect`. The US patterns also run on every auto-detected text,
+because detection is unreliable on short messages. Pass `language="es"` to use only one locale.
 
 ## 🔧 Advanced Usage
 
@@ -522,7 +526,8 @@ src/privacy_firewall/
 │       ├── fr_patterns.py
 │       ├── de_patterns.py
 │       ├── it_patterns.py
-│       └── pt_patterns.py
+│       ├── pt_patterns.py
+│       └── nl_patterns.py
 ├── profiles/             # Domain profiles
 │   ├── profiles.py       # DomainProfile, EntityDisposition
 │   └── presets.py        # HEALTHCARE, FINANCE, LEGAL
@@ -557,7 +562,7 @@ src/privacy_firewall/
 
 Add support for a new country in 3 steps:
 
-1. **Create pattern file** (`patterns/locales/nl_patterns.py`):
+1. **Create pattern file** (this is how `patterns/locales/nl_patterns.py` was added):
 ```python
 import re
 from ..catalog import EntityPattern
@@ -607,6 +612,9 @@ To show the guide in a panel in VS Code:
 # Test suite (some cases require optional model downloads)
 pytest tests_integration/
 
+# Compare the backends installed on your machine (latency and entities found)
+python scripts/benchmark_backends.py regex presidio
+
 # Quick package smoke test
 python -c "import privacy_firewall; print('ok')"
 ```
@@ -616,7 +624,9 @@ python -c "import privacy_firewall; print('ok')"
 - ✅ Simple end-to-end anonymize→LLM→rehydrate flow
 - ✅ Reversible pseudo-anonymization with vault
 - ✅ Pluggable vault storage (in-memory and SQLite)
-- ✅ GDPR "right to be forgotten"
+- ✅ GDPR "right to be forgotten" (`forget()` erases the vault and the in-memory entity index)
+- ✅ Logs contain entity types and counts, never the analyzed text
+- ⚠️ `result.trace` does contain the original values: treat it as sensitive data
 - ✅ Audit trails in `result.trace`
 - ✅ No data leaves your infrastructure
 

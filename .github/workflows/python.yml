@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     defaults:
       run:
         working-directory: pii-firewall
@@ -24,11 +24,12 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: pii-firewall/pyproject.toml
       - run: python -m pip install -U pip
       - run: python -m pip install -e ".[dev,presidio,langdetect,web]"
       - run: python -m spacy download en_core_web_sm
-      - name: Run deterministic and English Presidio tests
-        run: python -m pytest tests_integration --ignore=tests_integration/languages -m "not slow" -p no:cacheprovider
+      # Backends and spaCy models that are not installed are skipped by the language suite.
+      - run: python -m pytest tests_integration -m "not slow" -p no:cacheprovider
 
   package:
     runs-on: ubuntu-latest
@@ -41,6 +42,28 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: pii-firewall/pyproject.toml
       - run: python -m pip install -U build twine
       - run: python -m build
       - run: python -m twine check dist/*
+      - name: Test the wheel without optional dependencies
+        run: |
+          python -m venv /tmp/base
+          /tmp/base/bin/pip install pytest dist/*.whl
+          cp tests_integration/test_base_install.py /tmp/
+          cd /tmp && /tmp/base/bin/python -m pytest test_base_install.py -p no:cacheprovider
+
+  playground:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pii-web-next
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: pii-web-next/package-lock.json
+      - run: npm ci
+      - run: npm run build

@@ -153,6 +153,7 @@ class AnonymizationEngine:
         ``token_scope`` field — not by the action name.  All cross-session /
         cross-thread consistency decisions belong to the caller via context.
         """
+        self._seed_resolver(entity.entity_type, context)
         token = self.resolver.resolve_token(
             tenant_id=context["tenant_id"],
             case_id=context["case_id"],
@@ -174,6 +175,37 @@ class AnonymizationEngine:
         
         return token
     
+    def _seed_resolver(self, entity_type: str, context: dict) -> None:
+        """Load the tokens a persistent vault already holds, once per scope."""
+        scope = {
+            "tenant_id": context["tenant_id"],
+            "case_id": context["case_id"],
+            "thread_id": context["thread_id"],
+            "entity_type": entity_type,
+            "token_scope": self.profile.token_scope,
+        }
+        if not self.resolver.needs_seed(**scope):
+            return
+
+        list_mappings = getattr(self.vault, "list_tenant_mappings", None)
+        if callable(list_mappings):
+            rows = list_mappings(context["tenant_id"])
+            # Case and thread ids are not part of a wider scope's key.
+            if self.profile.token_scope == "case":
+                rows = [row for row in rows if row[0] == context["case_id"]]
+            elif self.profile.token_scope == "thread":
+                rows = [row for row in rows if row[1] == context["thread_id"]]
+        else:
+            # Custom vaults may only implement MappingVaultProtocol.
+            mapping = self.vault.get_case_mapping(
+                context["tenant_id"], context["case_id"], context["thread_id"]
+            )
+            rows = [
+                (context["case_id"], context["thread_id"], token, original)
+                for token, original in mapping.items()
+            ]
+        self.resolver.seed(rows, **scope)
+
     def _generalize(self, entity: Entity, context: dict, parameters: dict) -> str:
         """Replace entity with a coarsened/generalized representation.
 

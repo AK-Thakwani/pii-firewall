@@ -22,7 +22,7 @@ interface ChatAreaProps {
   selectedTurnId: string | null;
   setSelectedTurnId: (id: string) => void;
   clearContext: () => void;
-  chatBottomRef: React.RefObject<HTMLDivElement>;
+  chatBottomRef: React.RefObject<HTMLDivElement | null>;
 }
 
 export function ChatArea({

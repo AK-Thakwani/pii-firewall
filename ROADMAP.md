@@ -13,19 +13,19 @@ Short-term roadmap for pii-firewall. Update this file as priorities shift.
 
 ### Documentation
 - [ ] Move docs from pii-firewall.com to GitHub Pages (lower barrier, versioned)
-- [ ] Add backend comparison benchmark
+- [x] Add backend comparison benchmark
 - [ ] Add "Architecture decision record" explaining Detect → Anonymize → Rehydrate
 
 ### Product quality
 - [ ] Reach stable beta (`Development Status :: 4 - Beta`)
 - [ ] Add unit tests alongside integration tests
-- [ ] Dockerize the playground (FastAPI + Next.js)
+- [x] Dockerize the playground (FastAPI + Next.js)
 - [ ] Add explicit export of `pii_firewall` alias if package rename is too disruptive
 
 ## Q4 2026
 
 - [ ] First 50 GitHub stars
-- [ ] First external contributor PR merged
+- [x] First external contributor PR merged
 - [ ] Publish comparison blog post: PII Firewall vs Presidio vs AWS Comprehend
 - [ ] Define clear migration path / upsell to Gateforge for teams that need audit trails
 

@@ -78,6 +78,11 @@ export const DEMO_PROMPTS_BY_LANGUAGE: Record<string, string[]> = {
     "Ricardo Souza CPF 987.654.321-00 solicita cópia de seu prontuário médico completo.",
     "Juliana Alves pergunta se pode compartilhar seu caso com o Dr. Silva.",
   ],
+  nl: [
+    "Stuur de factuur naar jan.devries@voorbeeld.nl of bel 06 12345678.",
+    "De klant heeft BSN 123456782 en woont op postcode 1012 AB in Amsterdam.",
+    "Maak het bedrag over naar IBAN NL91 ABNA 0417 1643 00.",
+  ],
 };
 
 // Default prompts (Spanish for backward compatibility)
@@ -90,7 +95,7 @@ export const INITIAL_FORM: PipelineForm = {
   thread_id: "thread-1",
   actor_id: "user-demo",
   profile: "generic",
-  detector_backend: "hybrid",
+  detector_backend: "presidio",
   language: "auto",
 };
 

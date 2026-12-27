@@ -42,7 +42,7 @@ python -c "from privacy_firewall import create_firewall; print('ok')"
 
 ## Adding a new locale
 
-1. Create `pii-firewall/src/privacy_firewall/patterns/locales/nl_patterns.py`:
+1. Create a pattern file. For example, `pii-firewall/src/privacy_firewall/patterns/locales/nl_patterns.py`:
 
 ```python
 import re

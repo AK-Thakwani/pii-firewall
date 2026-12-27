@@ -1,51 +1,41 @@
 from __future__ import annotations
 
 import re
+import threading
+import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
+
+
+# Honorifics that are commonly written without a trailing period. Titles written
+# with a period ("Dr.", "Prof.") are recognised structurally instead.
+_BARE_TITLES = frozenset({"dr", "dra", "mr", "mrs", "ms", "sr", "sra", "prof"})
+
+_TOKEN_RE = re.compile(r"\[(.+)_(\d+)\]")
 
 
 def _normalize_name(value: str) -> str:
-    """Normalize name for comparison: lowercase alphanumeric + spaces.
-    
-    Removes professional titles without hardcoded keywords by detecting:
-    - Short abbreviations at start (Dr., Dra., Sr., Prof., etc.)
-    - Pattern: 1-4 letters followed by period at beginning
+    """Normalize a name for comparison: lowercase, unaccented, without titles.
+
+    Only a 2-4 letter abbreviation ending in a period ("Dr.", "Sra.", "Prof.")
+    or a known bare title ("Dr", "Mrs") is dropped. A short word is *not* a
+    title by itself: "Ana Garcia" and "Bob Garcia" are different people. A
+    single letter plus period is an initial ("J. Smith") and is kept.
     """
-    # Strip and split into words
-    value_stripped = value.strip()
-    words = value_stripped.split()
-    
-    if not words:
-        return ""
-    
-    # Remove title-like patterns from start (short abbreviations with period)
-    # Examples: "Dr.", "Dra.", "Prof.", "Sr.", "Sra.", "Mr.", "Mrs.", "Ms."
-    # Pattern: 1-4 alphabetic chars + period, OR single word <= 4 chars at start
-    while words:
-        first_word = words[0]
-        
-        # Check if it's a title pattern:
-        # - Ends with period and is short (1-4 chars before period)
-        # - Is a short word (1-4 chars total) at the beginning
-        is_title_abbrev = first_word.endswith('.') and len(first_word.rstrip('.')) <= 4
-        is_short_prefix = len(first_word) <= 4 and len(words) > 1
-        
-        if is_title_abbrev:
+    words = value.strip().split()
+    while len(words) > 1:
+        first = words[0]
+        stem = first.rstrip(".")
+        is_abbreviation = first.endswith(".") and stem.isalpha() and 2 <= len(stem) <= 4
+        if is_abbreviation or stem.lower() in _BARE_TITLES:
             words.pop(0)
-        elif is_short_prefix and first_word.isalpha():
-            # Could be title without period (Dr, Sr) - only remove if followed by longer word
-            if len(words) > 1 and len(words[1]) > 4:
-                words.pop(0)
-            else:
-                break
         else:
             break
-    
-    # Reconstruct without titles
-    cleaned = " ".join(words)
-    
-    # Normalize to lowercase alphanumeric + spaces
-    return "".join(ch.lower() for ch in cleaned if ch.isalnum() or ch.isspace()).strip()
+
+    decomposed = unicodedata.normalize("NFKD", " ".join(words))
+    kept = "".join(ch.lower() for ch in decomposed if ch.isalnum() or ch.isspace())
+    return " ".join(kept.split())
 
 
 def _levenshtein(a: str, b: str) -> int:
@@ -66,46 +56,57 @@ def _levenshtein(a: str, b: str) -> int:
     return prev[-1]
 
 
+def _is_initial_of(a: str, b: str) -> bool:
+    return (len(a) == 1 or len(b) == 1) and a[:1] == b[:1]
+
+
 def _is_abbreviation_match(abbrev: str, full: str) -> bool:
-    """Check if abbrev is an abbreviation of full name.
-    
-    Examples:
-        - "Ana G." matches "Ana Garcia"
-        - "A. Garcia" matches "Ana Garcia"
-        - "Ana" matches "Ana Garcia"
+    """Check if ``abbrev`` is a shorter way of writing ``full``.
+
+    Both arguments are normalized names. Examples:
+        - "ana g" matches "ana garcia"
+        - "a garcia" matches "ana garcia"
+        - "ana" matches "ana garcia"
+
+    Longer prefixes do not count: "Daniel Garcia" is not "Daniela Garcia".
     """
-    abbrev = abbrev.strip()
-    full = full.strip()
-    
-    # Split into parts
-    abbrev_parts = [p.strip().rstrip('.') for p in abbrev.split()]
+    abbrev_parts = abbrev.split()
     full_parts = full.split()
-    
-    if len(abbrev_parts) > len(full_parts):
+    if not abbrev_parts or len(abbrev_parts) > len(full_parts):
         return False
-    
-    # Check if each abbreviated part matches a full part
-    for i, abbrev_part in enumerate(abbrev_parts):
-        if i >= len(full_parts):
-            return False
-        
-        full_part = full_parts[i]
-        
-        # Exact match
-        if abbrev_part.lower() == full_part.lower():
-            continue
-        
-        # Initial match (e.g., "A" matches "Ana")
-        if len(abbrev_part) == 1 and full_part.lower().startswith(abbrev_part.lower()):
-            continue
-        
-        # Prefix match (e.g., "An" matches "Ana")
-        if full_part.lower().startswith(abbrev_part.lower()):
-            continue
-        
-        return False
-    
-    return True
+    return all(
+        short == long or (len(short) == 1 and long.startswith(short))
+        for short, long in zip(abbrev_parts, full_parts)
+    )
+
+
+def _same_name_part(a: str, b: str, *, is_given_name: bool) -> bool:
+    """True if two name parts can be the same word (equal, initial or typo).
+
+    A one-letter difference in a given name is usually another person (Mario /
+    Maria, Ana / Eva), so only swapped letters ("Jonh") count as a typo there.
+    Long surnames also tolerate one edit ("Gonzalez" / "Gonzales").
+    """
+    if a == b or _is_initial_of(a, b):
+        return True
+    if a[0] == b[0] and sorted(a) == sorted(b):
+        return True
+    return not is_given_name and min(len(a), len(b)) >= 6 and _levenshtein(a, b) == 1
+
+
+def _are_different_people(a_norm: str, b_norm: str) -> bool:
+    """True if two normalized names, neither short for the other, contradict."""
+    a_parts, b_parts = a_norm.split(), b_norm.split()
+    if len(a_parts) == len(b_parts):
+        pairs = list(zip(a_parts, b_parts))
+    elif min(len(a_parts), len(b_parts)) < 2:
+        return True
+    else:
+        # Different lengths: a middle name or second surname may be missing.
+        pairs = [(a_parts[0], b_parts[0]), (a_parts[-1], b_parts[-1])]
+    return not all(
+        _same_name_part(x, y, is_given_name=(i == 0)) for i, (x, y) in enumerate(pairs)
+    )
 
 
 def _extract_initials(name: str) -> str:
@@ -143,8 +144,13 @@ def _similarity_score(a: str, b: str) -> float:
     
     # Check abbreviation match
     abbrev_score = 0.0
-    if _is_abbreviation_match(a, b) or _is_abbreviation_match(b, a):
+    if _is_abbreviation_match(a_norm, b_norm) or _is_abbreviation_match(b_norm, a_norm):
         abbrev_score = 0.9
+    elif _are_different_people(a_norm, b_norm):
+        # Sharing a surname, or most letters, is not evidence of identity.
+        # Merging two people is worse than giving one person two tokens: the
+        # wrong name would be put back into the model response, silently.
+        return 0.0
     
     # Check initial match
     initial_score = 0.0
@@ -181,9 +187,90 @@ class ContextualEntityResolver:
     # key: (tenant, scope, entity_type) -> token -> canonical
     memory: dict[tuple[str, str, str], dict[str, str]] = field(default_factory=dict)
     
+    # Next number per key. Kept apart from ``memory`` so that a number is never
+    # reused after ``forget`` removes an entry.
+    _next_index: dict[tuple[str, str, str], int] = field(default_factory=dict, init=False, repr=False)
+    # (tenant, case, thread) -> entries created or matched there, for ``forget``.
+    _origins: dict[tuple[str, str, str], set[tuple[tuple[str, str, str], str]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _lock: Any = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
+
     # Similarity threshold for matching (0.0 to 1.0)
     # Higher = stricter matching, Lower = more fuzzy matching
     similarity_threshold: float = 0.75
+
+    @staticmethod
+    def _key(
+        tenant_id: str, case_id: str, thread_id: str, entity_type: str, token_scope: str
+    ) -> tuple[str, str, str]:
+        if token_scope == "thread":
+            scope = f"thread:{thread_id}"
+        elif token_scope == "case":
+            scope = f"case:{case_id}"
+        elif token_scope == "tenant":
+            scope = "tenant:*"
+        else:
+            raise ValueError(
+                f"Invalid token_scope '{token_scope}'. "
+                "Choose one of ['thread', 'case', 'tenant']"
+            )
+        return (tenant_id, scope, entity_type)
+
+    @staticmethod
+    def _canonical(entity_type: str, value: str) -> str:
+        return _normalize_name(value) if entity_type == "PERSON" else value.lower().strip()
+
+    def needs_seed(
+        self, *, tenant_id: str, case_id: str, thread_id: str, entity_type: str, token_scope: str
+    ) -> bool:
+        """True until the given scope has been seeded or used."""
+        return self._key(tenant_id, case_id, thread_id, entity_type, token_scope) not in self.memory
+
+    def seed(
+        self,
+        rows: Iterable[tuple[str, str, str, str]],
+        *,
+        tenant_id: str,
+        case_id: str,
+        thread_id: str,
+        entity_type: str,
+        token_scope: str,
+    ) -> None:
+        """Load ``(case_id, thread_id, token, original)`` rows of a persistent vault.
+
+        Without this, a new process would number tokens from 001 again and
+        overwrite the mappings that conversations already stored.
+        """
+        key = self._key(tenant_id, case_id, thread_id, entity_type, token_scope)
+        with self._lock:
+            if key in self.memory:
+                return
+            known = self.memory[key] = {}
+            highest = 0
+            for row_case, row_thread, token, original in rows:
+                match = _TOKEN_RE.fullmatch(token)
+                if match is None or match.group(1) != entity_type:
+                    continue
+                highest = max(highest, int(match.group(2)))
+                canonical = self._canonical(entity_type, original)
+                if len(canonical) > len(known.get(token, "")):
+                    known[token] = canonical
+                self._origins.setdefault((tenant_id, row_case, row_thread), set()).add((key, token))
+            self._next_index[key] = highest + 1
+
+    def forget(self, *, tenant_id: str, case_id: str, thread_id: str) -> int:
+        """Erase the values seen in a conversation. Returns the number erased.
+
+        Token numbers are not reused, so mappings that other conversations keep
+        in the vault stay valid.
+        """
+        with self._lock:
+            removed = 0
+            for key, token in self._origins.pop((tenant_id, case_id, thread_id), set()):
+                if self.memory.get(key, {}).pop(token, None) is not None:
+                    removed += 1
+            return removed
 
     def resolve_token(
         self,
@@ -196,51 +283,45 @@ class ContextualEntityResolver:
         token_scope: str = "tenant",
     ) -> str:
         """Resolve an entity value to its canonical token.
-        
+
         If the value matches an existing entity (by similarity), returns
         the existing token. Otherwise, creates a new token.
         """
-        if token_scope == "thread":
-            scope = f"thread:{thread_id}"
-        elif token_scope == "case":
-            scope = f"case:{case_id}"
-        elif token_scope == "tenant":
-            scope = "tenant:*"
-        else:
-            raise ValueError(
-                f"Invalid token_scope '{token_scope}'. "
-                "Choose one of ['thread', 'case', 'tenant']"
-            )
+        key = self._key(tenant_id, case_id, thread_id, entity_type, token_scope)
+        canonical = self._canonical(entity_type, value)
 
-        key = (tenant_id, scope, entity_type)
-        if key not in self.memory:
-            self.memory[key] = {}
+        with self._lock:
+            known = self.memory.setdefault(key, {})
+            token = self._find(entity_type, canonical, known)
+            if token is None:
+                # Use square brackets because LLM outputs and report templates
+                # tend to preserve this delimiter more consistently than angle brackets.
+                index = self._next_index.get(key, len(known) + 1)
+                self._next_index[key] = index + 1
+                token = f"[{entity_type}_{index:03d}]"
+                known[token] = canonical
+            elif len(canonical) > len(known[token]):
+                # Remember the fullest form: once "Ana" is known to be "Ana
+                # Garcia", a later "Ana Lopez" must not match her token.
+                known[token] = canonical
+            self._origins.setdefault((tenant_id, case_id, thread_id), set()).add((key, token))
+            return token
 
-        # For PERSON entities use fuzzy matching so that "John Smith", "J. Smith"
-        # and "JOHN SMITH" all map to the same pseudonym.
-        # For every other entity type (EMAIL, IBAN, SSN, phone, …) use exact
-        # matching only — structurally similar values (e.g. john.doe@ vs
-        # jane.doe@) must never share a token.
-        if entity_type == "PERSON":
-            canonical = _normalize_name(value)
-            best_match = None
-            best_score = 0.0
-            for token, known in self.memory[key].items():
-                score = _similarity_score(canonical, known)
-                if score > best_score and score >= self.similarity_threshold:
-                    best_score = score
-                    best_match = token
-            if best_match:
-                return best_match
-        else:
-            canonical = value.lower().strip()
-            for token, known in self.memory[key].items():
-                if known == canonical:
-                    return token
+    def _find(self, entity_type: str, canonical: str, known: dict[str, str]) -> str | None:
+        # Only PERSON is matched fuzzily, so that "John Smith", "J. Smith" and
+        # "JOHN SMITH" share a pseudonym. Structurally similar values of any
+        # other type (john.doe@ vs jane.doe@) must never share a token.
+        if entity_type != "PERSON":
+            return next((token for token, other in known.items() if other == canonical), None)
 
-        # No match found, create new token.
-        # Use square brackets because LLM outputs and report templates
-        # tend to preserve this delimiter more consistently than angle brackets.
-        token = f"[{entity_type}_{len(self.memory[key]) + 1:03d}]"
-        self.memory[key][token] = canonical
-        return token
+        best_score = 0.0
+        best: list[str] = []
+        for token, other in known.items():
+            score = _similarity_score(canonical, other)
+            if score < self.similarity_threshold or score < best_score:
+                continue
+            if score > best_score:
+                best_score, best = score, []
+            best.append(token)
+        # "Ana" with both Ana Garcia and Ana Lopez known is ambiguous: do not guess.
+        return best[0] if len(best) == 1 else None

@@ -16,6 +16,10 @@ from typing import Any, Protocol
 _logger = logging.getLogger(__name__)
 
 
+class ModelNotInstalledError(ImportError, RuntimeError):
+    """A spaCy model needed for the requested language is not installed."""
+
+
 class NLPEngineProtocol(Protocol):
     """Protocol for NLP engines (spaCy, transformers, etc.)."""
     
@@ -128,7 +132,7 @@ class LanguageRouter:
             return self.language_configs[language]
         
         # Fallback to multilingual
-        _logger.warning("Language '%s' not configured, falling back to multilingual model.", language)
+        _logger.info("Language '%s' not configured, falling back to multilingual model.", language)
         return self.language_configs["xx"]
     
     def get_engine(self, language: str):
@@ -151,6 +155,17 @@ class LanguageRouter:
         self._loaded_engines[language] = engine
         return engine
     
+    def is_model_installed(self, language: str) -> bool:
+        """Check whether the spaCy model of a language can be loaded right now."""
+        if language in self._loaded_engines:
+            return True
+        model_name = self.get_config(language).spacy_model
+        try:
+            from spacy.util import is_package
+        except ImportError:
+            return False
+        return bool(model_name) and (is_package(model_name) or os.path.isdir(model_name))
+
     def _load_spacy_engine(self, config: LanguageConfig):
         """Load spaCy NLP engine for language."""
         import spacy
@@ -167,8 +182,8 @@ class LanguageRouter:
             return nlp
         except OSError:
             if not self.auto_download:
-                raise RuntimeError(
-                    f"spaCy model '{model_name}' not found. "
+                raise ModelNotInstalledError(
+                    f"spaCy model '{model_name}' is not installed. "
                     f"Install with: python -m spacy download {model_name}"
                 )
 
