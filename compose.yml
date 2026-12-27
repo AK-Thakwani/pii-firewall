@@ -6,6 +6,7 @@ services:
     environment:
       HOST: "0.0.0.0"
       PORT: "8080"
+      PII_FIREWALL_API_KEY: "${PII_FIREWALL_API_KEY:-}"
 
   frontend:
     build: ./pii-web-next
@@ -15,5 +16,8 @@ services:
       # Must be the backend service name, not localhost: the frontend proxies
       # requests server-side from inside the frontend container.
       PII_API_BASE_URL: http://backend:8080
+      # Set the key in the shell or Compose .env file, not in this file.
+      # The proxy does not authenticate browser clients; restrict frontend access.
+      PII_FIREWALL_API_KEY: "${PII_FIREWALL_API_KEY:-}"
     depends_on:
       - backend
