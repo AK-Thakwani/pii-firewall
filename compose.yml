@@ -6,6 +6,8 @@ services:
     environment:
       HOST: "0.0.0.0"
       PORT: "8080"
+      # Optional: set it in the shell or in a .env file next to this one.
+      PII_FIREWALL_API_KEY: ${PII_FIREWALL_API_KEY:-}
 
   frontend:
     build: ./pii-web-next
@@ -15,5 +17,8 @@ services:
       # Must be the backend service name, not localhost: the frontend proxies
       # requests server-side from inside the frontend container.
       PII_API_BASE_URL: http://backend:8080
+      PII_FIREWALL_API_KEY: ${PII_FIREWALL_API_KEY:-}
+      # Optional: asks for this password before opening the playground.
+      PLAYGROUND_PASSWORD: ${PLAYGROUND_PASSWORD:-}
     depends_on:
       - backend

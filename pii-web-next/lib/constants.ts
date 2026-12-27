@@ -1,9 +1,6 @@
 import type { PipelineForm } from "@/lib/types";
 
 // --- CONSTANTS ---
-export const SESSION_KEY = "pf_auth";
-export const CORRECT_HASH = "5510342bfc41b51576f8d2d88e052725d3a6a75e1192a8f2a1ad461abc4fc828";
-
 // Language-specific test scenarios
 export const DEMO_PROMPTS_BY_LANGUAGE: Record<string, string[]> = {
   es: [

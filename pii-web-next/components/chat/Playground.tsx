@@ -1,10 +1,9 @@
 "use client";
 
 import { useMemo, useState, useRef, useEffect } from "react";
-import type { PipelineForm, PipelineRequest, PipelineRunResponse } from "../lib/types";
+import type { PipelineForm, PipelineRequest, PipelineRunResponse } from "@/lib/types";
 import type { ApiPath } from "@/lib/constants";
-import { SESSION_KEY, INITIAL_FORM } from "@/lib/constants";
-import { PasswordGate } from "@/components/chat/PasswordGate";
+import { INITIAL_FORM } from "@/lib/constants";
 import { AppHeader } from "@/components/chat/AppHeader";
 import { ConfigSidebar } from "@/components/chat/ConfigSidebar";
 import { ChatArea } from "@/components/chat/ChatArea";
@@ -18,7 +17,7 @@ type ChatTurn = {
 };
 
 // --- MAIN APP ORCHESTRATOR ---
-function App() {
+export function Playground() {
   const [form, setForm] = useState<PipelineForm>(INITIAL_FORM);
   const [draft, setDraft] = useState(
     "Ana García, ID 12345678A, is 43 years old and has hypertension. What do you recommend?",
@@ -174,18 +173,4 @@ function App() {
       <DebugPanel output={output} />
     </div>
   );
-}
-
-// --- ENTRY POINT ---
-export default function Page() {
-  const [unlocked, setUnlocked] = useState(false);
-
-  useEffect(() => {
-    if (sessionStorage.getItem(SESSION_KEY) === "1") {
-      setUnlocked(true);
-    }
-  }, []);
-
-  if (!unlocked) return <PasswordGate onUnlock={() => setUnlocked(true)} />;
-  return <App />;
 }
