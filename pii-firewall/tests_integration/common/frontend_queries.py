@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-FRONTEND_LANGUAGES = ["es", "en", "fr", "de", "it", "pt"]
+FRONTEND_LANGUAGES = ["es", "en", "fr", "de", "it", "pt", "nl"]
 FRONTEND_PROFILES = ["generic", "healthcare", "finance", "legal"]
 
 

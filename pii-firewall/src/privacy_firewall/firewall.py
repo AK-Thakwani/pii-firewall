@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import uuid
+import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -21,7 +22,7 @@ from .vault import InMemoryMappingVault, MappingVaultProtocol
 def apply_defensive_cleanup(text: str, max_iterations: int = 3) -> tuple[str, list[dict], list[str]]:
     current_text = text
     all_replacements: list[dict] = []
-    warnings: list[str] = []
+    messages: list[str] = []
 
     for iteration in range(max_iterations):
         if not has_residual_pii(current_text):
@@ -30,7 +31,7 @@ def apply_defensive_cleanup(text: str, max_iterations: int = 3) -> tuple[str, li
         cleaned, replacements = apply_residual_cleanup(current_text)
 
         if not replacements:
-            warnings.append(
+            messages.append(
                 f"Iteration {iteration + 1}: Residual PII detected but no known patterns matched. "
                 "This may indicate a new PII type requiring detector updates."
             )
@@ -40,12 +41,12 @@ def apply_defensive_cleanup(text: str, max_iterations: int = 3) -> tuple[str, li
         current_text = cleaned
 
     if has_residual_pii(current_text):
-        warnings.append(
+        messages.append(
             f"After {max_iterations} cleanup passes, residual PII patterns still detected. "
             "Proceeding with best-effort anonymization. Review detector coverage."
         )
 
-    return current_text, all_replacements, warnings
+    return current_text, all_replacements, messages
 
 
 @dataclass
@@ -126,10 +127,18 @@ class PrivacyFirewall:
                 self.language_detector = LanguageDetector()
             except ImportError:
                 if self.manual_language is None:
-                    raise ImportError(
-                        "langdetect is required for auto language detection. "
-                        "Install with: pip install 'pii-firewall[langdetect]' "
-                        "or provide manual_language parameter"
+                    if self.detector_backend != "regex":
+                        raise ImportError(
+                            "langdetect is not installed and is required for auto language "
+                            "detection. Install with: pip install 'pii-firewall[langdetect]' "
+                            "or set the language (create_firewall(language='en'))"
+                        )
+                    # The regex backend must work with the base install.
+                    warnings.warn(
+                        "langdetect is not installed: only global and US patterns will be "
+                        "used. Pass language='es' (or fr, de, it, pt, nl) for other "
+                        "countries, or install 'pii-firewall[langdetect]'.",
+                        stacklevel=2,
                     )
                 self.language_detector = None
 
@@ -299,7 +308,10 @@ class PrivacyFirewall:
         return self.secure_call(text=text, context=context)
 
     def forget(self, *, tenant_id: str, case_id: str, thread_id: str) -> int:
-        return self.vault.forget_case(tenant_id, case_id, thread_id)
+        """Erase a conversation from the vault and from the resolver's memory."""
+        removed = self.vault.forget_case(tenant_id, case_id, thread_id)
+        self.resolver.forget(tenant_id=tenant_id, case_id=case_id, thread_id=thread_id)
+        return removed
 
     def add_custom_pattern(self, pattern: Any) -> None:
         self.pattern_catalog.add_pattern(pattern)

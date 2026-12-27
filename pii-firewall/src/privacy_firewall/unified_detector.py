@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import importlib.util
 import logging
 import sys
+import warnings
 from typing import Any
 
 _logger = logging.getLogger(__name__)
@@ -14,6 +16,14 @@ from .language import LanguageDetector, ThreadLanguageCache, LanguageRouter
 from .patterns import PatternCatalog, create_default_catalog
 from .profiles import DomainProfile
 from . import entity_types as ET
+
+
+# Used when the language is unknown, and as a safety net when it is guessed.
+_FALLBACK_LANGUAGE = "en"
+
+
+def _has_transformers() -> bool:
+    return importlib.util.find_spec("transformers") is not None
 
 
 # Canonical mapping from GLiNER label strings → internal entity type constants.
@@ -105,6 +115,9 @@ class UnifiedDetectionEngine:
     _transformer_engines: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
     _linguistic_filters: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
 
+    _warned_missing_transformers: bool = field(default=False, init=False, repr=False)
+    _warned_nlp_fallback: set[str] = field(default_factory=set, init=False, repr=False)
+
     # Minimum confidence required to accept a thread-level language switch.
     # This prevents the cache from flipping on short or ambiguous messages.
     _LANG_SWITCH_MIN_CONFIDENCE: float = 0.70
@@ -161,57 +174,72 @@ class UnifiedDetectionEngine:
         locale = self.language_router.get_patterns_locale(detected_language)
 
         _logger.info(
-            "[detect] profile=%s backend=%s lang=%s locale=%s text=%r",
-            self.profile.name, self.detector_backend, detected_language, locale,
-            text[:120] + ("..." if len(text) > 120 else ""),
+            "[detect] profile=%s backend=%s lang=%s locale=%s chars=%d",
+            self.profile.name, self.detector_backend, detected_language, locale, len(text),
         )
 
+        # The regex backend has no NER output to correct, so it needs no NLP model.
+        use_linguistic_filter = (
+            self.profile.linguistic_filter_enabled and self.detector_backend != "regex"
+        )
+        nlp_language = detected_language
+        if self.detector_backend != "regex" and language is None:
+            nlp_language = self._installed_nlp_language(detected_language)
+
         # Prime linguistic filter early so first-pass trim/merge can use it.
-        if self.profile.linguistic_filter_enabled:
-            self._ensure_linguistic_filter(detected_language)
+        if use_linguistic_filter:
+            self._ensure_linguistic_filter(nlp_language)
 
         # Step 3: Detect with all backends
         entities: list[Entity] = []
 
         # Pattern-based detection (works for all languages)
         pattern_entities = self._detect_with_patterns(text, locale)
+        if language is None:
+            # Detection is unreliable on short messages. A wrong guess must not
+            # switch off the default patterns, so they always run as well.
+            default_locale = self.language_router.get_patterns_locale(_FALLBACK_LANGUAGE)
+            if default_locale != locale:
+                pattern_entities += self._detect_with_patterns(
+                    text, default_locale, include_global=False
+                )
         _logger.info("[pattern] %d entities: %s", len(pattern_entities),
-                     [(e.entity_type, repr(e.text)) for e in pattern_entities])
+                     [e.entity_type for e in pattern_entities])
         entities.extend(pattern_entities)
 
         # NER-based detection with Presidio (works for all languages via SpacyRecognizer)
         if self.detector_backend in ("presidio", "hybrid"):
-            presidio_entities = self._detect_with_presidio(text, detected_language, context_words)
+            presidio_entities = self._detect_with_presidio(text, nlp_language, context_words)
             _logger.info("[presidio] %d entities: %s", len(presidio_entities),
-                         [(e.entity_type, repr(e.text)) for e in presidio_entities])
+                         [e.entity_type for e in presidio_entities])
             entities.extend(presidio_entities)
 
         # OPF-based detection (language-agnostic token classifier)
         if self.detector_backend == "opf":
             opf_entities = self._detect_with_opf(text)
             _logger.info("[opf] %d entities: %s", len(opf_entities),
-                         [(e.entity_type, repr(e.text)) for e in opf_entities])
+                         [e.entity_type for e in opf_entities])
             entities.extend(opf_entities)
 
         # GLiNER-based detection (zero-shot labels tuned for PII)
         if self.detector_backend == "gliner":
             gliner_entities = self._detect_with_gliner(text)
             _logger.info("[gliner] %d entities: %s", len(gliner_entities),
-                         [(e.entity_type, repr(e.text)) for e in gliner_entities])
+                         [e.entity_type for e in gliner_entities])
             entities.extend(gliner_entities)
 
         # Nemotron fine-tune on OPF architecture
         if self.detector_backend == "nemotron":
             nemotron_entities = self._detect_with_nemotron(text)
             _logger.info("[nemotron] %d entities: %s", len(nemotron_entities),
-                         [(e.entity_type, repr(e.text)) for e in nemotron_entities])
+                         [e.entity_type for e in nemotron_entities])
             entities.extend(nemotron_entities)
 
         # Transformer-based detection (optional, heavyweight)
         if self.detector_backend in ("transformers", "hybrid"):
             transformer_entities = self._detect_with_transformers(text, detected_language)
             _logger.info("[transformers] %d entities: %s", len(transformer_entities),
-                         [(e.entity_type, repr(e.text)) for e in transformer_entities])
+                         [e.entity_type for e in transformer_entities])
             entities.extend(transformer_entities)
         elif self.detector_backend == "presidio":
             # Presidio/spaCy handles general NER (PERSON/ORG/LOC) but has no
@@ -222,17 +250,28 @@ class UnifiedDetectionEngine:
             # finance document) is still detected and anonymized.
             from .transformers_ner.models import get_required_model_domains
             required = get_required_model_domains(self.profile.dispositions)
-            if required:
+            if required and self.transformer_model_ids is None and not _has_transformers():
+                # Supplementary models: the presidio extra does not include them.
+                if not self._warned_missing_transformers:
+                    self._warned_missing_transformers = True
+                    warnings.warn(
+                        "transformers is not installed: medical terms (diagnoses, drugs, ...) "
+                        "will not be detected with the 'presidio' backend. Install with: "
+                        "pip install 'pii-firewall[transformers]', or pass "
+                        "transformer_model_ids=[] to silence this warning.",
+                        stacklevel=2,
+                    )
+            elif required:
                 _logger.info("[presidio+transformers] profile requires specialized domains %s — running transformer engines", sorted(required))
                 transformer_entities = self._detect_with_transformers(text, detected_language)
                 _logger.info("[transformers] %d entities: %s", len(transformer_entities),
-                             [(e.entity_type, repr(e.text)) for e in transformer_entities])
+                             [e.entity_type for e in transformer_entities])
                 entities.extend(transformer_entities)
             else:
                 _logger.info("[presidio+transformers] no specialized domains needed — skipping transformer models")
 
         # Step 4: Trim entity boundaries
-        entities = self._trim_entity_boundaries(entities, text, detected_language)
+        entities = self._trim_entity_boundaries(entities, text, nlp_language)
 
         # Step 5: Deduplicate overlapping entities (BEFORE merge)
         before_dedup = len(entities)
@@ -240,12 +279,12 @@ class UnifiedDetectionEngine:
         _logger.info("[dedup] %d -> %d entities", before_dedup, len(entities))
 
         # Step 6: Merge adjacent PERSON entities
-        entities = self._merge_adjacent_persons(entities, text, detected_language)
+        entities = self._merge_adjacent_persons(entities, text, nlp_language)
 
         # Step 7: Apply linguistic filtering
-        if self.profile.linguistic_filter_enabled:
+        if use_linguistic_filter:
             before_filter = len(entities)
-            entities = self._apply_linguistic_filter(entities, text, detected_language)
+            entities = self._apply_linguistic_filter(entities, text, nlp_language)
             _logger.info("[linguistic_filter] %d -> %d entities", before_filter, len(entities))
 
         # Step 8: Filter by profile (only keep entities the profile cares about)
@@ -253,7 +292,7 @@ class UnifiedDetectionEngine:
         entities = self._filter_by_profile(entities, skip_profile_filter=skip_profile_filter)
         _logger.info("[profile_filter] %d -> %d entities (final): %s",
                      before_profile, len(entities),
-                     [(e.entity_type, repr(e.text), round(e.confidence, 3)) for e in entities])
+                     [(e.entity_type, round(e.confidence, 3)) for e in entities])
         
         return entities, detected_language
     
@@ -273,6 +312,10 @@ class UnifiedDetectionEngine:
 
         detected, confidence = self.language_detector.detect_with_confidence(text)
 
+        if cached is None and confidence < self._LANG_SWITCH_MIN_CONFIDENCE:
+            # Too short or ambiguous: use the default for this message only.
+            return _FALLBACK_LANGUAGE
+
         if detected == cached or cached is None:
             if thread_id and self.language_cache:
                 self.language_cache.set(thread_id, detected)
@@ -289,7 +332,33 @@ class UnifiedDetectionEngine:
 
         return cached
     
-    def _detect_with_patterns(self, text: str, locale: str) -> list[Entity]:
+    def _installed_nlp_language(self, detected: str) -> str:
+        """Pick the NLP model for an auto-detected language.
+
+        A language the caller did not ask for must not fail the request because
+        its spaCy model is missing. Locale patterns still use ``detected``.
+        """
+        router = self.language_router
+        if (
+            detected == _FALLBACK_LANGUAGE
+            or router.auto_download
+            or router.is_model_installed(detected)
+            or not router.is_model_installed(_FALLBACK_LANGUAGE)
+        ):
+            return detected
+        if detected not in self._warned_nlp_fallback:
+            self._warned_nlp_fallback.add(detected)
+            warnings.warn(
+                f"Detected language '{detected}' but its spaCy model "
+                f"'{router.get_config(detected).spacy_model}' is not installed: names are "
+                "detected with the English model, which is less accurate.",
+                stacklevel=2,
+            )
+        return _FALLBACK_LANGUAGE
+
+    def _detect_with_patterns(
+        self, text: str, locale: str, include_global: bool = True
+    ) -> list[Entity]:
         """Detect entities using pattern catalog."""
         entities = []
         text_lower = text.lower()
@@ -298,6 +367,8 @@ class UnifiedDetectionEngine:
         patterns = self.pattern_catalog.get_all_patterns_for_locale(locale)
 
         for pattern in patterns:
+            if pattern.locale == "GLOBAL" and not include_global:
+                continue
             matches = pattern.match(text)
             for matched_text, start, end in matches:
                 # Boost confidence when context words appear near the match.
@@ -972,7 +1043,6 @@ class UnifiedDetectionEngine:
         The general CoNLL transformer is only loaded when Presidio is NOT running,
         because spaCy already covers PERSON/LOCATION/ORG with equivalent accuracy.
         """
-        import warnings
         from .transformers_ner import get_model_for_domain, DomainTransformerNEREngine, RemoteTransformerNEREngine
         from .transformers_ner.models import get_required_model_domains
 

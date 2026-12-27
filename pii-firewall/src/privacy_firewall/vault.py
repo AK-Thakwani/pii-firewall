@@ -43,6 +43,16 @@ class InMemoryMappingVault:
         self.purge_expired()
         return dict(self._store.get((tenant_id, case_id, thread_id), {}))
 
+    def list_tenant_mappings(self, tenant_id: str) -> list[tuple[str, str, str, str]]:
+        """Return ``(case_id, thread_id, token, original)`` for every live mapping."""
+        self.purge_expired()
+        return [
+            (case_id, thread_id, token, original)
+            for (tenant, case_id, thread_id), mapping in list(self._store.items())
+            if tenant == tenant_id
+            for token, original in list(mapping.items())
+        ]
+
     def forget_case(self, tenant_id: str, case_id: str, thread_id: str) -> int:
         key = (tenant_id, case_id, thread_id)
         mapping = self._store.pop(key, {})
@@ -119,6 +129,15 @@ class SQLiteMappingVault:
                 (tenant_id, case_id, thread_id),
             ).fetchall()
         return {token: original for token, original in rows}
+
+    def list_tenant_mappings(self, tenant_id: str) -> list[tuple[str, str, str, str]]:
+        """Return ``(case_id, thread_id, token, original)`` for every live mapping."""
+        self.purge_expired()
+        with sqlite3.connect(self.db_path) as conn:
+            return conn.execute(
+                "SELECT case_id, thread_id, token, original FROM mapping_vault WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchall()
 
     def forget_case(self, tenant_id: str, case_id: str, thread_id: str) -> int:
         with sqlite3.connect(self.db_path) as conn:

@@ -80,8 +80,7 @@ class TransformerNEREngine:
     def analyze(self, text: str) -> list[Entity]:
         """Detect entities in text.
 
-        At DEBUG log level emits raw pipeline predictions before normalisation
-        and the final entity list, useful for auditing model behaviour.
+        Logs labels and scores only, never the analyzed text.
 
         Args:
             text: Input text.
@@ -91,9 +90,7 @@ class TransformerNEREngine:
         """
         self._ensure_pipeline()
 
-        _logger.info("[transformer:%s] analyzing %d chars: %r",
-                     self.model_name, len(text),
-                     text[:100] + ("..." if len(text) > 100 else ""))
+        _logger.info("[transformer:%s] analyzing %d chars", self.model_name, len(text))
 
         results = self._pipeline(text)
 
@@ -101,7 +98,7 @@ class TransformerNEREngine:
             "[transformer:%s] raw predictions (%d): %s",
             self.model_name,
             len(results),
-            [(r["entity_group"], round(r["score"], 3), r["word"]) for r in results],
+            [(r["entity_group"], round(r["score"], 3)) for r in results],
         )
 
         entities = []
@@ -114,15 +111,15 @@ class TransformerNEREngine:
             if not normalized:
                 # Empty string = non-PII label (Time, Date, Severity, etc.) — skip
                 _logger.info(
-                    "  [transformer:%s] label %r -> DROPPED (non-PII)  score=%.3f  word=%r",
-                    self.model_name, raw_label, score, word,
+                    "  [transformer:%s] label %r -> DROPPED (non-PII)  score=%.3f",
+                    self.model_name, raw_label, score,
                 )
                 continue
             if self.label_map and normalized in self.label_map:
                 normalized = self.label_map[normalized]
             _logger.info(
-                "  [transformer:%s] label %r -> %r  score=%.3f  word=%r",
-                self.model_name, raw_label, normalized, score, word,
+                "  [transformer:%s] label %r -> %r  score=%.3f",
+                self.model_name, raw_label, normalized, score,
             )
             entities.append(
                 Entity(
@@ -139,7 +136,7 @@ class TransformerNEREngine:
             "[transformer:%s] => %d entities emitted: %s",
             self.model_name,
             len(entities),
-            [(e.entity_type, repr(e.text)) for e in entities],
+            [e.entity_type for e in entities],
         )
         return entities
     

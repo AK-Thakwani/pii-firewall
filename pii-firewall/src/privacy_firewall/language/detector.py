@@ -88,8 +88,12 @@ class LanguageDetector:
     
     def __post_init__(self) -> None:
         try:
-            from langdetect import detect, LangDetectException  # type: ignore
-            self._detect = detect
+            from langdetect import DetectorFactory, LangDetectException, detect_langs  # type: ignore
+            # langdetect samples at random: without a seed the same text can get
+            # a different language, and so different patterns, on each call.
+            if DetectorFactory.seed is None:
+                DetectorFactory.seed = 0
+            self._detect_langs = detect_langs
             self._exception = LangDetectException
         except ImportError as exc:
             raise ImportError(
@@ -117,8 +121,8 @@ class LanguageDetector:
             top = candidates[0]
             return top.lang, getattr(top, "prob", 0.0)
         except self._exception:
-            return self.fallback_language, 0.0
-        except Exception:
+            # Raised for text without letters. Anything else is a bug: hiding it
+            # would silently disable every locale except the fallback.
             return self.fallback_language, 0.0
 
 
