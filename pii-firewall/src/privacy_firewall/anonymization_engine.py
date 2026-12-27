@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar as cal
 import hashlib
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -68,6 +69,29 @@ class AnonymizationEngine:
         Returns:
             AnonymizationResult
         """
+        stores_tokens = any(
+            disposition is not None and disposition.action == DispositionAction.PSEUDONYMIZE
+            for disposition in (self.profile.get_disposition(e.entity_type) for e in entities)
+        )
+        if not stores_tokens:
+            return self._anonymize(text, entities, context, {})
+
+        # Reading the stored tokens and adding new ones must be a single step:
+        # another process could otherwise assign the same token in between.
+        transaction = getattr(self.vault, "transaction", None)
+        with transaction() if callable(transaction) else nullcontext():
+            thread_tokens = self.vault.get_case_mapping(
+                context["tenant_id"], context["case_id"], context["thread_id"]
+            )
+            return self._anonymize(text, entities, context, dict(thread_tokens))
+
+    def _anonymize(
+        self,
+        text: str,
+        entities: list[Entity],
+        context: dict,
+        thread_tokens: dict[str, str],
+    ) -> AnonymizationResult:
         replacements = []
         entities_processed = []
         entities_kept = []
@@ -95,6 +119,7 @@ class AnonymizationEngine:
                 action=action,
                 parameters=disposition.parameters,
                 context=context,
+                thread_tokens=thread_tokens,
             )
 
             anonymized = anonymized[:entity.start] + replacement_text + anonymized[entity.end:]
@@ -124,11 +149,12 @@ class AnonymizationEngine:
         action: DispositionAction,
         parameters: dict,
         context: dict,
+        thread_tokens: dict[str, str],
     ) -> str:
         """Apply specific anonymization action to entity."""
 
         if action == DispositionAction.PSEUDONYMIZE:
-            return self._pseudonymize(entity, context, parameters)
+            return self._pseudonymize(entity, context, parameters, thread_tokens)
 
         elif action == DispositionAction.GENERALIZE:
             return self._generalize(entity, context, parameters)
@@ -144,9 +170,11 @@ class AnonymizationEngine:
 
         else:
             # Fallback: pseudonymize
-            return self._pseudonymize(entity, context, parameters)
+            return self._pseudonymize(entity, context, parameters, thread_tokens)
     
-    def _pseudonymize(self, entity: Entity, context: dict, parameters: dict) -> str:
+    def _pseudonymize(
+        self, entity: Entity, context: dict, parameters: dict, thread_tokens: dict[str, str]
+    ) -> str:
         """Replace with a reversible placeholder token and store the mapping in the vault.
 
         Token scope (thread / case / tenant) is governed by the profile's
@@ -161,8 +189,10 @@ class AnonymizationEngine:
             entity_type=entity.entity_type,
             value=entity.text,
             token_scope=self.profile.token_scope,
+            thread_tokens=thread_tokens,
         )
-        
+        thread_tokens[token] = entity.text
+
         ttl = parameters.get("ttl_seconds", self.default_ttl_seconds)
         self.vault.put(
             context["tenant_id"],

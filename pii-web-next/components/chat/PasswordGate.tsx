@@ -1,13 +1,13 @@
 "use client";
 
 import { useState, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { RefreshCw, Lock, Eye, EyeOff, AlertTriangle } from "lucide-react";
-import { sha256 } from "@/lib/utils/auth";
-import { SESSION_KEY, CORRECT_HASH } from "@/lib/constants";
 
-export function PasswordGate({ onUnlock }: { onUnlock: () => void }) {
+export function PasswordGate() {
+  const router = useRouter();
   const [pwd, setPwd] = useState("");
   const [show, setShow] = useState(false);
   const [error, setError] = useState("");
@@ -18,17 +18,25 @@ export function PasswordGate({ onUnlock }: { onUnlock: () => void }) {
       e.preventDefault();
       setChecking(true);
       setError("");
-      const hash = await sha256(pwd);
-      if (hash === CORRECT_HASH) {
-        sessionStorage.setItem(SESSION_KEY, "1");
-        onUnlock();
-      } else {
-        setError("Incorrect password. Please try again.");
-        setPwd("");
+      try {
+        const res = await fetch("/api/access", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: pwd }),
+        });
+        if (res.ok) {
+          router.refresh();
+        } else {
+          setError("Incorrect password. Please try again.");
+          setPwd("");
+        }
+      } catch {
+        setError("Could not reach the server. Please try again.");
+      } finally {
+        setChecking(false);
       }
-      setChecking(false);
     },
-    [pwd, onUnlock],
+    [pwd, router],
   );
 
   return (

@@ -3,6 +3,23 @@
 All notable changes to PII Firewall are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- Several processes can share a `SQLiteMappingVault`. They could assign the same
+  token to two values and restore the wrong one. ([#11])
+
+### Playground
+
+- No password by default. Set `PLAYGROUND_PASSWORD` to require one; it is now
+  checked on the server and also protects the API routes. ([#15])
+- `PII_FIREWALL_API_KEY` is sent to the backend. ([#16])
+
+[#11]: https://github.com/neretj/pii-firewall/issues/11
+[#15]: https://github.com/neretj/pii-firewall/issues/15
+[#16]: https://github.com/neretj/pii-firewall/issues/16
+
 ## [0.3.7] - 2026-12-27
 
 ### Security

@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import threading
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -281,18 +281,24 @@ class ContextualEntityResolver:
         entity_type: str,
         value: str,
         token_scope: str = "tenant",
+        thread_tokens: Mapping[str, str] | None = None,
     ) -> str:
         """Resolve an entity value to its canonical token.
 
         If the value matches an existing entity (by similarity), returns
         the existing token. Otherwise, creates a new token.
+
+        ``thread_tokens`` is what the vault holds for this conversation. Another
+        process may have written it, so it wins over this resolver's memory: a
+        token stored there with a different value is never returned.
         """
         key = self._key(tenant_id, case_id, thread_id, entity_type, token_scope)
         canonical = self._canonical(entity_type, value)
 
         with self._lock:
             known = self.memory.setdefault(key, {})
-            token = self._find(entity_type, canonical, known)
+            taken = self._merge_thread_tokens(key, known, thread_tokens or {})
+            token = self._find(entity_type, canonical, {**known, **taken})
             if token is None:
                 # Use square brackets because LLM outputs and report templates
                 # tend to preserve this delimiter more consistently than angle brackets.
@@ -300,12 +306,31 @@ class ContextualEntityResolver:
                 self._next_index[key] = index + 1
                 token = f"[{entity_type}_{index:03d}]"
                 known[token] = canonical
-            elif len(canonical) > len(known[token]):
+            elif token not in taken and len(canonical) > len(known[token]):
                 # Remember the fullest form: once "Ana" is known to be "Ana
                 # Garcia", a later "Ana Lopez" must not match her token.
                 known[token] = canonical
             self._origins.setdefault((tenant_id, case_id, thread_id), set()).add((key, token))
             return token
+
+    def _merge_thread_tokens(
+        self, key: tuple[str, str, str], known: dict[str, str], thread_tokens: Mapping[str, str]
+    ) -> dict[str, str]:
+        """Learn the tokens of a conversation. Returns those that contradict ``known``."""
+        entity_type = key[2]
+        taken: dict[str, str] = {}
+        for token, original in thread_tokens.items():
+            match = _TOKEN_RE.fullmatch(token)
+            if match is None or match.group(1) != entity_type:
+                continue
+            following = int(match.group(2)) + 1
+            self._next_index[key] = max(self._next_index.get(key, len(known) + 1), following)
+            canonical = self._canonical(entity_type, original)
+            if token not in known:
+                known[token] = canonical
+            elif self._find(entity_type, canonical, {token: known[token]}) is None:
+                taken[token] = canonical
+        return taken
 
     def _find(self, entity_type: str, canonical: str, known: dict[str, str]) -> str | None:
         # Only PERSON is matched fuzzily, so that "John Smith", "J. Smith" and
@@ -324,4 +349,5 @@ class ContextualEntityResolver:
                 best_score, best = score, []
             best.append(token)
         # "Ana" with both Ana Garcia and Ana Lopez known is ambiguous: do not guess.
-        return best[0] if len(best) == 1 else None
+        # Two tokens with the same name are one person numbered by two processes.
+        return best[0] if len({known[token] for token in best}) == 1 else None

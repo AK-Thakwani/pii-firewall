@@ -4,7 +4,7 @@ Standalone web app (Next.js + React) to test the Python `pii-firewall` API step 
 
 ## Requirements
 
-- Node.js 18+
+- Node.js 20.9+
 - The Python server for `pii-firewall` running at `http://127.0.0.1:8080`
 
 ## Setup
@@ -13,6 +13,13 @@ Standalone web app (Next.js + React) to test the Python `pii-firewall` API step 
 2. Update `PII_API_BASE_URL` if your Python API runs on a different URL
 
 Default backend URL: `http://127.0.0.1:8080`
+
+Optional settings, both read on the server and never sent to the browser:
+
+| Variable | Use |
+|---|---|
+| `PLAYGROUND_PASSWORD` | Password for the page and its API routes. Empty: no password |
+| `PII_FIREWALL_API_KEY` | Sent to the backend as `x-api-key`. Must match the backend's value |
 
 ## Development
 
